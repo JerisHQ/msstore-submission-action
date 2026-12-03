@@ -47,6 +47,23 @@ Describe 'Compare-SubmissionFields (diff-path traversal, bounds and allowlist)' 
     ($d.Paths -join ' ') | Should -Not -Match 'Planted'
   }
 
+  It 'reports only the [1] path when index 0 is unchanged and only index 1 differs (<Case>)' -ForEach @(
+    @{ Case = 'a scalar list (keywords)'; Path = 'listings.en-us.baseListing.keywords[1]'
+       Setup = { param($n) $n['listings']['en-us']['baseListing']['keywords'] = [System.Text.Json.Nodes.JsonNode]::Parse('["keep","beforeVal"]') }
+       Change = { param($n) $n['listings']['en-us']['baseListing']['keywords'][1] = [System.Text.Json.Nodes.JsonValue]::Create('PlantedSecond') } }
+    @{ Case = 'an object list (images)'; Path = 'listings.en-us.baseListing.images[1].description'
+       Setup = { param($n) $n['listings']['en-us']['baseListing']['images'] = [System.Text.Json.Nodes.JsonNode]::Parse('[{"description":"keep"},{"description":"beforeVal"}]') }
+       Change = { param($n) $n['listings']['en-us']['baseListing']['images'][1]['description'] = [System.Text.Json.Nodes.JsonValue]::Create('PlantedSecond') } }
+  ) {
+    $setup = $Setup; $change = $Change
+    $want = Get-SubmissionComparedFields -SubmissionJson (Edit-Submission $setup)
+    $got = Edit-Submission { param($n) & $setup $n; & $change $n }.GetNewClosure()
+    $d = Compare-SubmissionFields -ExpectedJson $want -SubmissionJson $got
+    @($d.Changed) | Should -Be @('listings')
+    @($d.Paths) | Should -BeExactly @($Path)
+    ($d.Paths -join ' ') | Should -Not -Match 'keep|beforeVal|PlantedSecond'
+  }
+
   It 'stops descending at MaxDiffDepth (6) when a nested object differs deeper than six segments' {
     $want = Get-SubmissionComparedFields -SubmissionJson (Edit-Submission {
       param($n) $n['listings']['en-us']['baseListing']['images'][0]['description'] = [System.Text.Json.Nodes.JsonNode]::Parse('{"title":"beforeVal"}')
@@ -90,19 +107,21 @@ Describe 'Compare-SubmissionFields (diff-path traversal, bounds and allowlist)' 
       }
     }
 
+    $wantFirst40 = @(for ($i = 0; $i -lt 40; $i++) {
+      if ($src -ceq 'pricing markets') { "$Prefix$($codes[$i])" }
+      else { "$Prefix$($codes[$i].ToLowerInvariant())-aa" }
+    })
+
     $at40 = Compare-SubmissionFields -ExpectedJson $Kept -SubmissionJson (& $build 40)
     @($at40.Changed) | Should -Be @($Field)
     $at40.Paths.Count | Should -Be 40
-    @($at40.Paths | Select-Object -Unique).Count | Should -Be 40
-    $at40.Paths | Should -Not -Contain '[more paths not shown]'
-    foreach ($p in $at40.Paths) { $p | Should -BeLike "$Prefix*" }
+    for ($i = 0; $i -lt 40; $i++) { $at40.Paths[$i] | Should -BeExactly $wantFirst40[$i] }
 
     $over = Compare-SubmissionFields -ExpectedJson $Kept -SubmissionJson (& $build 45)
     @($over.Changed) | Should -Be @($Field)
     $over.Paths.Count | Should -Be 41
-    @($over.Paths[0..39] | Select-Object -Unique).Count | Should -Be 40
+    for ($i = 0; $i -lt 40; $i++) { $over.Paths[$i] | Should -BeExactly $wantFirst40[$i] }
     $over.Paths[40] | Should -BeExactly '[more paths not shown]'
-    @($over.Paths | Where-Object { $_ -ceq '[more paths not shown]' }).Count | Should -Be 1
   }
 
   It 'deduplicates repeated mapped paths when multiple unlisted keys map to the same path' {
